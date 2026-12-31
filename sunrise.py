@@ -22,7 +22,7 @@ import datetime
 
 n_year = datetime.date.today().year
 
-MESSAGE = f"  {n_year}年　あけましておめでとうございます！  "
+MESSAGE = f"  {n_year}年　新年あけましておめでとうございます！  "
 
 
 def mix(a, b, t):
