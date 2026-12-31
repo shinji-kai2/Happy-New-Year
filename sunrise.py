@@ -2,13 +2,15 @@
 """初日の出アスキーアート (Windows / Linux 対応、標準ライブラリのみ)
 
 使い方:
-    python sunrise.py              アニメーション再生 (Ctrl+C で中断)
-    python sunrise.py --once       日の出後の1枚だけ表示
-    python sunrise.py --no-color   色なし (文字だけ)
-    python sunrise.py --256        256色モード (色がおかしい場合)
-    python sunrise.py --time 20    再生時間を20秒にする
+  python sunrise.py              アニメーション再生 (任意のキーで終了)
+  python sunrise.py --once       日の出後の1枚だけ表示
+  python sunrise.py --no-color   色なし (文字だけ)
+  python sunrise.py --256        256色モード (色がおかしい場合)
+  python sunrise.py --time 20    日の出にかける時間を20秒にする
 """
 import argparse
+import colorsys
+import contextlib
 import math
 import os
 import random
@@ -39,7 +41,8 @@ def palette(stops, t):
 
 
 SKY_TOP = [(0, (5, 8, 30)), (0.5, (40, 35, 90)), (1, (90, 150, 220))]
-SKY_LOW = [(0, (15, 20, 50)), (0.35, (170, 60, 90)), (0.65, (250, 130, 60)), (1, (255, 215, 150))]
+SKY_LOW = [(0, (15, 20, 50)), (0.35, (170, 60, 90)),
+           (0.65, (250, 130, 60)), (1, (255, 215, 150))]
 SEA = [(0, (5, 10, 28)), (0.5, (45, 35, 75)), (1, (35, 90, 140))]
 SUN = [(0, (210, 40, 20)), (0.6, (255, 120, 30)), (1, (255, 235, 140))]
 
@@ -129,7 +132,13 @@ def text_width(s):
     return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in s)
 
 
-def put_message(screen, message):
+def rainbow(position, frame):
+    """文字位置と時間から虹色を作る (色が左から右へ流れる)"""
+    hue = (position * 0.03 - frame * 0.03) % 1.0
+    return tuple(int(v * 255) for v in colorsys.hsv_to_rgb(hue, 0.85, 1.0))
+
+
+def put_message(screen, message, frame):
     """全角文字の幅を考慮して、空の上部中央に文字を置く"""
     width = len(screen[0])
     x = (width - text_width(message)) // 2
@@ -137,10 +146,24 @@ def put_message(screen, message):
         return
     for c in message:
         _, _, bg = screen[1][x]
-        screen[1][x] = (c, (255, 255, 255), bg)
+        # 空が明るくても読めるように背景を暗めにする
+        bg = mix(bg, (0, 0, 20), 0.55)
+        screen[1][x] = (c, rainbow(x, frame), bg)
         x += 1
         if text_width(c) == 2:
             screen[1][x] = ("", bg, bg)  # 全角の2マス目は出力しない
+            x += 1
+
+
+def put_hint(screen):
+    """画面の一番下に終了方法を表示する"""
+    text = "  任意のキーを押して終了  "
+    x = (len(screen[0]) - text_width(text)) // 2
+    for c in text:
+        screen[-1][x] = (c, (255, 255, 255), (0, 0, 20))
+        x += 1
+        if text_width(c) == 2:
+            screen[-1][x] = ("", (0, 0, 20), (0, 0, 20))
             x += 1
 
 
@@ -183,12 +206,42 @@ def enable_ansi():
     return bool(kernel32.SetConsoleMode(handle, mode.value | 0x0004))
 
 
+@contextlib.contextmanager
+def key_watcher():
+    """「キーが押されたか」を待たずに調べる関数を用意する"""
+    if os.name == "nt":
+        import msvcrt
+
+        def pressed():
+            if not msvcrt.kbhit():
+                return False
+            while msvcrt.kbhit():       # 残った入力は読み捨てる
+                msvcrt.getwch()
+            return True
+
+        yield pressed
+    elif not sys.stdin.isatty():
+        yield lambda: False             # キー入力できない場合は Ctrl+C で終了
+    else:
+        import select
+        import termios
+        import tty
+        fd = sys.stdin.fileno()
+        old = termios.tcgetattr(fd)
+        try:
+            tty.setcbreak(fd)           # Enterなしで1文字ずつ受け取る
+            yield lambda: bool(select.select([fd], [], [], 0)[0])
+        finally:
+            termios.tcflush(fd, termios.TCIFLUSH)  # 押したキーを残さない
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
 def main():
     parser = argparse.ArgumentParser(description="初日の出アスキーアート")
     parser.add_argument("--once", action="store_true", help="1枚だけ表示")
     parser.add_argument("--no-color", action="store_true", help="色なし")
     parser.add_argument("--256", dest="use256", action="store_true", help="256色")
-    parser.add_argument("--time", type=float, default=12, help="再生秒数")
+    parser.add_argument("--time", type=float, default=12, help="日の出の秒数")
     args = parser.parse_args()
 
     if hasattr(sys.stdout, "reconfigure"):
@@ -202,13 +255,15 @@ def main():
     rng = random.Random(2027)
     stars = {(rng.randrange(500), rng.randrange(150)) for _ in range(1500)}
 
-    def frame_text(progress, frame):
+    def frame_text(progress, frame, hint=False):
         size = shutil.get_terminal_size((80, 24))
         width = max(40, min(size.columns - 1, 200))
         height = max(16, min(size.lines - 1, 60))
         screen = render(width, height, progress, frame, stars)
         if progress >= 0.85:
-            put_message(screen, MESSAGE)
+            put_message(screen, MESSAGE, frame)
+        if hint:
+            put_hint(screen)
         return to_text(screen, color, args.use256)
 
     if not animate:
@@ -222,15 +277,14 @@ def main():
         sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J")
         start = time.monotonic()
         frame = 0
-        while True:
-            elapsed = time.monotonic() - start
-            progress = min(1.0, elapsed / duration)
-            sys.stdout.write("\x1b[H" + frame_text(progress, frame))
-            sys.stdout.flush()
-            if elapsed > duration + 4:  # 昇りきった後も4秒ゆらめく
-                break
-            frame += 1
-            time.sleep(1 / fps)
+        with key_watcher() as pressed:
+            while not pressed():
+                progress = min(1.0, (time.monotonic() - start) / duration)
+                sys.stdout.write(
+                    "\x1b[H" + frame_text(progress, frame, hint=True))
+                sys.stdout.flush()
+                frame += 1
+                time.sleep(1 / fps)
     except KeyboardInterrupt:
         pass
     finally:
